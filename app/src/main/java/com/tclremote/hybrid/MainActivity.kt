@@ -1,12 +1,22 @@
 package com.tclremote.hybrid
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,25 +56,86 @@ private val RemoteBody = Color(0xFF1E1E22)
 private val KeySurface = Color(0xFF2D2D33)
 private val KeyBorder = Color(0xFF3E3E46)
 private val AccentBlue = Color(0xFF3B82F6)
+private val ConnectedGreen = Color(0xFF22C55E)
 
+@SuppressLint("MissingPermission")
 @Composable
 fun TclRemoteScreen() {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
+    var selectedMode by remember { mutableStateOf(ConnectionMode.BLUETOOTH) }
+    var statusText by remember { mutableStateOf("Selecione Bluetooth, IR ou Wi-Fi") }
+    var connectedBtName by remember { mutableStateOf<String?>(null) }
+
+    var showDevicePicker by remember { mutableStateOf(false) }
+    var bondedDevices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+    var showKeyboardDialog by remember { mutableStateOf(false) }
+    var textToSend by remember { mutableStateOf("") }
+
+    val btDriver = remember {
+        BluetoothHidDriver(context) { deviceName, msg ->
+            connectedBtName = deviceName
+            statusText = msg
+        }
+    }
+
     val drivers = remember {
         mapOf(
             ConnectionMode.WIFI to WifiRemoteDriver(context),
-            ConnectionMode.BLUETOOTH to BluetoothHidDriver(context),
+            ConnectionMode.BLUETOOTH to btDriver,
             ConnectionMode.IR to IrRemoteDriver(context)
         )
     }
 
-    var selectedMode by remember { mutableStateOf(ConnectionMode.WIFI) }
-    var statusText by remember { mutableStateOf("Modo Wi-Fi selecionado") }
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val allGranted = grants.values.all { it }
+        if (allGranted) {
+            btDriver.startService()
+        } else {
+            statusText = "Permissão Bluetooth negada"
+        }
+    }
+
+    val discoverableLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        statusText = "Celular visível — adicione nas configurações da TV TCL"
+    }
+
+    fun ensureBluetoothReady(onReady: () -> Unit = {}) {
+        if (!btDriver.hasPermissions() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            btPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE,
+                    Manifest.permission.BLUETOOTH_SCAN
+                )
+            )
+            return
+        }
+        btDriver.startService()
+        onReady()
+    }
+
+    LaunchedEffect(selectedMode) {
+        if (selectedMode == ConnectionMode.BLUETOOTH) {
+            ensureBluetoothReady()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { btDriver.release() }
+    }
 
     fun press(key: RemoteKey) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (selectedMode == ConnectionMode.BLUETOOTH && key == RemoteKey.KEYBOARD) {
+            showKeyboardDialog = true
+            return
+        }
         statusText = drivers[selectedMode]?.sendKey(key) ?: "Modo indisponível"
     }
 
@@ -78,10 +149,11 @@ fun TclRemoteScreen() {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     selectedMode = mode
                     val available = drivers[mode]?.isHardwareAvailable() == true
-                    statusText = if (available) {
-                        "Modo ${mode.label} ativo"
-                    } else {
-                        "${mode.label} indisponível neste aparelho"
+                    statusText = when {
+                        !available -> "${mode.label} indisponível neste aparelho"
+                        mode == ConnectionMode.BLUETOOTH && connectedBtName != null ->
+                            "Conectado via Bluetooth: $connectedBtName"
+                        else -> "Modo ${mode.label} ativo"
                     }
                 }
             )
@@ -92,16 +164,88 @@ fun TclRemoteScreen() {
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Barra discreta de status no topo
-            Text(
-                text = statusText,
-                color = Color(0xFFA1A1AA),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
+            // Status no topo
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 8.dp)
+            ) {
+                if (selectedMode == ConnectionMode.BLUETOOTH) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (connectedBtName != null) ConnectedGreen else Color(0xFFF59E0B))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = statusText,
+                    color = Color(0xFFD4D4D8),
+                    fontSize = 12.sp
+                )
+            }
+
+            // Controles rápidos de conexão quando estiver no modo Bluetooth
+            if (selectedMode == ConnectionMode.BLUETOOTH) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 320.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            ensureBluetoothReady {
+                                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                                }
+                                discoverableLauncher.launch(intent)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Parear", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            if (connectedBtName != null) {
+                                btDriver.disconnect()
+                            } else {
+                                ensureBluetoothReady {
+                                    bondedDevices = btDriver.getBondedDevices()
+                                    showDevicePicker = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (connectedBtName != null) Color(0xFFDC2626) else AccentBlue
+                        ),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(
+                            if (connectedBtName != null) Icons.Rounded.Close else Icons.Rounded.Link,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (connectedBtName != null) "Desconectar" else "Conectar TV",
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
 
             // Corpo do controle TCL
             Column(
@@ -114,7 +258,6 @@ fun TclRemoteScreen() {
                     .padding(horizontal = 20.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Topo: Power + Configurações
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -130,7 +273,6 @@ fun TclRemoteScreen() {
                     )
                 }
 
-                // Furo visual do microfone
                 Box(
                     modifier = Modifier
                         .padding(vertical = 8.dp)
@@ -139,7 +281,6 @@ fun TclRemoteScreen() {
                         .background(Color(0xFF0A0A0C))
                 )
 
-                // Bloco de Navegação (3x3 como no controle original)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -173,13 +314,11 @@ fun TclRemoteScreen() {
 
                 Spacer(Modifier.height(22.dp))
 
-                // Bloco Intermediário: Assistente/Teclado | Volume | Canais
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Coluna esquerda: Google Assistente + Teclado
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         RemoteIconButton(
                             icon = Icons.Rounded.Mic,
@@ -188,7 +327,6 @@ fun TclRemoteScreen() {
                         )
                         Spacer(Modifier.height(12.dp))
                         RemoteIconButton(Icons.Rounded.Keyboard) { press(RemoteKey.KEYBOARD) }
-                        // 4 pontinhos coloridos (detalhe visual do controle TCL)
                         Row(
                             modifier = Modifier.padding(top = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -200,7 +338,6 @@ fun TclRemoteScreen() {
                         }
                     }
 
-                    // Coluna central: Rocker de Volume (+ / Mudo / -)
                     Column(
                         modifier = Modifier
                             .width(68.dp)
@@ -243,7 +380,6 @@ fun TclRemoteScreen() {
                         }
                     }
 
-                    // Coluna direita: CH+ / CH-
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         RemoteTextButton("CH+") { press(RemoteKey.CH_UP) }
                         RemoteTextButton("CH−") { press(RemoteKey.CH_DOWN) }
@@ -252,7 +388,6 @@ fun TclRemoteScreen() {
 
                 Spacer(Modifier.height(20.dp))
 
-                // Botões Netflix e Globoplay
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -295,6 +430,97 @@ fun TclRemoteScreen() {
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    // Diálogo para escolher a TV TCL já pareada
+    if (showDevicePicker) {
+        AlertDialog(
+            onDismissRequest = { showDevicePicker = false },
+            title = { Text("Selecionar TV TCL") },
+            text = {
+                if (bondedDevices.isEmpty()) {
+                    Text("Nenhum dispositivo pareado encontrado. Toque em 'Parear' e procure este celular nas configurações Bluetooth da TV TCL.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(bondedDevices) { device ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        showDevicePicker = false
+                                        btDriver.connectTo(device)
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Tv, contentDescription = null, tint = AccentBlue)
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(device.name ?: "Dispositivo sem nome", fontWeight = FontWeight.SemiBold)
+                                    Text(device.address, fontSize = 11.sp, color = Color(0xFFA1A1AA))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevicePicker = false }) { Text("Fechar") }
+            }
+        )
+    }
+
+    // Diálogo de teclado real para enviar texto via Bluetooth HID
+    if (showKeyboardDialog) {
+        AlertDialog(
+            onDismissRequest = { showKeyboardDialog = false },
+            title = { Text("Digitar na TV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = textToSend,
+                        onValueChange = { textToSend = it },
+                        placeholder = { Text("Digite sua busca...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { statusText = btDriver.sendBackspace() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Apagar")
+                        }
+                        Button(
+                            onClick = {
+                                if (textToSend.isNotBlank()) {
+                                    statusText = btDriver.sendText(textToSend, pressEnterAtEnd = true)
+                                    textToSend = ""
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Enviar + OK")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (textToSend.isNotBlank()) {
+                            statusText = btDriver.sendText(textToSend, pressEnterAtEnd = false)
+                            textToSend = ""
+                        }
+                        showKeyboardDialog = false
+                    }
+                ) { Text("Enviar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKeyboardDialog = false }) { Text("Fechar") }
+            }
+        )
     }
 }
 
