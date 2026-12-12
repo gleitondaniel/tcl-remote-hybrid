@@ -34,47 +34,46 @@ class BluetoothHidDriver(
         private const val REPORT_ID_KEYBOARD = 1
         private const val REPORT_ID_CONSUMER = 2
 
-        // Descritor HID combinado: Teclado (ID 1) + Controle Multimídia/TV (ID 2)
         private val HID_REPORT_DESCRIPTOR = byteArrayOf(
             // === Report ID 1: Keyboard ===
-            0x05.toByte(), 0x01.toByte(),       // Usage Page (Generic Desktop)
-            0x09.toByte(), 0x06.toByte(),       // Usage (Keyboard)
-            0xA1.toByte(), 0x01.toByte(),       // Collection (Application)
-            0x85.toByte(), 0x01.toByte(),       //   Report ID (1)
-            0x05.toByte(), 0x07.toByte(),       //   Usage Page (Key Codes)
-            0x19.toByte(), 0xE0.toByte(),       //   Usage Minimum (224)
-            0x29.toByte(), 0xE7.toByte(),       //   Usage Maximum (231)
-            0x15.toByte(), 0x00.toByte(),       //   Logical Minimum (0)
-            0x25.toByte(), 0x01.toByte(),       //   Logical Maximum (1)
-            0x75.toByte(), 0x01.toByte(),       //   Report Size (1)
-            0x95.toByte(), 0x08.toByte(),       //   Report Count (8)
-            0x81.toByte(), 0x02.toByte(),       //   Input (Data, Variable, Absolute)
-            0x95.toByte(), 0x01.toByte(),       //   Report Count (1)
-            0x75.toByte(), 0x08.toByte(),       //   Report Size (8)
-            0x81.toByte(), 0x01.toByte(),       //   Input (Constant)
-            0x95.toByte(), 0x06.toByte(),       //   Report Count (6)
-            0x75.toByte(), 0x08.toByte(),       //   Report Size (8)
-            0x15.toByte(), 0x00.toByte(),       //   Logical Minimum (0)
-            0x25.toByte(), 0x65.toByte(),       //   Logical Maximum (101)
-            0x05.toByte(), 0x07.toByte(),       //   Usage Page (Key Codes)
-            0x19.toByte(), 0x00.toByte(),       //   Usage Minimum (0)
-            0x29.toByte(), 0x65.toByte(),       //   Usage Maximum (101)
-            0x81.toByte(), 0x00.toByte(),       //   Input (Data, Array)
-            0xC0.toByte(),                      // End Collection
+            0x05.toByte(), 0x01.toByte(),
+            0x09.toByte(), 0x06.toByte(),
+            0xA1.toByte(), 0x01.toByte(),
+            0x85.toByte(), 0x01.toByte(),
+            0x05.toByte(), 0x07.toByte(),
+            0x19.toByte(), 0xE0.toByte(),
+            0x29.toByte(), 0xE7.toByte(),
+            0x15.toByte(), 0x00.toByte(),
+            0x25.toByte(), 0x01.toByte(),
+            0x75.toByte(), 0x01.toByte(),
+            0x95.toByte(), 0x08.toByte(),
+            0x81.toByte(), 0x02.toByte(),
+            0x95.toByte(), 0x01.toByte(),
+            0x75.toByte(), 0x08.toByte(),
+            0x81.toByte(), 0x01.toByte(),
+            0x95.toByte(), 0x06.toByte(),
+            0x75.toByte(), 0x08.toByte(),
+            0x15.toByte(), 0x00.toByte(),
+            0x25.toByte(), 0x65.toByte(),
+            0x05.toByte(), 0x07.toByte(),
+            0x19.toByte(), 0x00.toByte(),
+            0x29.toByte(), 0x65.toByte(),
+            0x81.toByte(), 0x00.toByte(),
+            0xC0.toByte(),
 
-            // === Report ID 2: Consumer Control (TV / Mídia) ===
-            0x05.toByte(), 0x0C.toByte(),       // Usage Page (Consumer)
-            0x09.toByte(), 0x01.toByte(),       // Usage (Consumer Control)
-            0xA1.toByte(), 0x01.toByte(),       // Collection (Application)
-            0x85.toByte(), 0x02.toByte(),       //   Report ID (2)
-            0x19.toByte(), 0x00.toByte(),       //   Usage Minimum (0x0000)
-            0x2A.toByte(), 0xFF.toByte(), 0x03.toByte(), // Usage Maximum (0x03FF)
-            0x15.toByte(), 0x00.toByte(),       //   Logical Minimum (0)
-            0x26.toByte(), 0xFF.toByte(), 0x03.toByte(), // Logical Maximum (0x03FF)
-            0x75.toByte(), 0x10.toByte(),       //   Report Size (16 bits)
-            0x95.toByte(), 0x01.toByte(),       //   Report Count (1)
-            0x81.toByte(), 0x00.toByte(),       //   Input (Data, Array)
-            0xC0.toByte()                       // End Collection
+            // === Report ID 2: Consumer Control ===
+            0x05.toByte(), 0x0C.toByte(),
+            0x09.toByte(), 0x01.toByte(),
+            0xA1.toByte(), 0x01.toByte(),
+            0x85.toByte(), 0x02.toByte(),
+            0x19.toByte(), 0x00.toByte(),
+            0x2A.toByte(), 0xFF.toByte(), 0x03.toByte(),
+            0x15.toByte(), 0x00.toByte(),
+            0x26.toByte(), 0xFF.toByte(), 0x03.toByte(),
+            0x75.toByte(), 0x10.toByte(),
+            0x95.toByte(), 0x01.toByte(),
+            0x81.toByte(), 0x00.toByte(),
+            0xC0.toByte()
         )
     }
 
@@ -139,6 +138,8 @@ class BluetoothHidDriver(
     }
 
     override fun isHardwareAvailable(): Boolean = btAdapter != null
+
+    fun isConnected(): Boolean = connectedDevice != null
 
     fun hasPermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -227,16 +228,14 @@ class BluetoothHidDriver(
     override fun sendKey(key: RemoteKey): String {
         if (!hasPermissions()) return "Conceda permissão de Bluetooth primeiro"
         if (!isBluetoothEnabled()) return "Ative o Bluetooth do celular"
-        val device = connectedDevice ?: return "Conecte à TV TCL usando o botão abaixo"
+        val device = connectedDevice ?: return "Conecte à TV TCL usando o botão acima"
 
         return when (key) {
-            // Navegação padrão via Keyboard HID (D-Pad)
             RemoteKey.UP -> sendKeyboardCode(device, 0x52, "Cima")
             RemoteKey.DOWN -> sendKeyboardCode(device, 0x51, "Baixo")
             RemoteKey.LEFT -> sendKeyboardCode(device, 0x50, "Esquerda")
             RemoteKey.RIGHT -> sendKeyboardCode(device, 0x4F, "Direita")
 
-            // Comandos TV/Android TV via Consumer Control HID
             RemoteKey.OK -> sendConsumerCode(device, 0x0041, "OK")
             RemoteKey.BACK -> sendConsumerCode(device, 0x0224, "Voltar")
             RemoteKey.HOME -> sendConsumerCode(device, 0x0223, "Home")
@@ -248,36 +247,48 @@ class BluetoothHidDriver(
             RemoteKey.CH_UP -> sendConsumerCode(device, 0x009C, "CH +")
             RemoteKey.CH_DOWN -> sendConsumerCode(device, 0x009D, "CH -")
             RemoteKey.ASSISTANT -> sendConsumerCode(device, 0x0221, "Busca / Assistente")
-            RemoteKey.SETTINGS -> sendConsumerCode(device, 0x0183, "Configurações")
+            // Corrigido: AL Control Panel (0x019F) mapeado para SETTINGS no Android TV
+            RemoteKey.SETTINGS -> sendConsumerCode(device, 0x019F, "Configurações")
             RemoteKey.INPUT -> sendConsumerCode(device, 0x0082, "Input")
             RemoteKey.KEYBOARD -> "Use o teclado pop-up para digitar"
-            RemoteKey.NETFLIX, RemoteKey.GLOBOPLAY -> "Atalho ${key.name}: será ativado no modo Wi-Fi"
+            RemoteKey.NETFLIX, RemoteKey.GLOBOPLAY -> "Use o modo Wi-Fi para abrir ${key.name}"
         }
     }
 
     @SuppressLint("MissingPermission")
-    fun sendText(rawText: String, pressEnterAtEnd: Boolean = false): String {
+    fun sendText(
+        rawText: String,
+        pressEnterAtEnd: Boolean = false,
+        openSearchFirst: Boolean = false
+    ): String {
         val device = connectedDevice ?: return "Conecte à TV TCL via Bluetooth primeiro"
         val normalized = Normalizer.normalize(rawText, Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
 
         sendExecutor.execute {
+            if (openSearchFirst) {
+                val searchPress = byteArrayOf((0x0221 and 0xFF).toByte(), ((0x0221 shr 8) and 0xFF).toByte())
+                hidDevice?.sendReport(device, REPORT_ID_CONSUMER, searchPress)
+                Thread.sleep(45)
+                hidDevice?.sendReport(device, REPORT_ID_CONSUMER, byteArrayOf(0, 0))
+                Thread.sleep(650)
+            }
             for (ch in normalized) {
                 val mapped = charToHidKey(ch) ?: continue
                 val report = byteArrayOf(mapped.first.toByte(), 0, mapped.second.toByte(), 0, 0, 0, 0, 0)
                 hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, report)
-                Thread.sleep(30)
+                Thread.sleep(45)
                 hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, ByteArray(8))
-                Thread.sleep(25)
+                Thread.sleep(45)
             }
             if (pressEnterAtEnd) {
                 val enterReport = byteArrayOf(0, 0, 0x28, 0, 0, 0, 0, 0)
                 hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, enterReport)
-                Thread.sleep(35)
+                Thread.sleep(45)
                 hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, ByteArray(8))
             }
         }
-        return "Texto enviado para a TV"
+        return if (openSearchFirst) "Buscando na TV via Bluetooth..." else "Texto enviado via Bluetooth"
     }
 
     @SuppressLint("MissingPermission")
@@ -291,7 +302,7 @@ class BluetoothHidDriver(
         sendExecutor.execute {
             val press = byteArrayOf(0, 0, keyCode.toByte(), 0, 0, 0, 0, 0)
             hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, press)
-            Thread.sleep(40)
+            Thread.sleep(45)
             hidDevice?.sendReport(device, REPORT_ID_KEYBOARD, ByteArray(8))
             Thread.sleep(20)
         }
