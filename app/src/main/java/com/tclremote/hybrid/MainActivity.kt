@@ -64,35 +64,66 @@ fun TclRemoteScreen() {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    var selectedMode by remember { mutableStateOf(ConnectionMode.BLUETOOTH) }
-    var statusText by remember { mutableStateOf("Selecione Bluetooth, IR ou Wi-Fi") }
-    var connectedBtName by remember { mutableStateOf<String?>(null) }
+    var selectedMode by remember { mutableStateOf(ConnectionMode.WIFI) }
+    var statusText by remember { mutableStateOf("Toque em Buscar TV para conectar via Wi-Fi") }
 
-    var showDevicePicker by remember { mutableStateOf(false) }
+    // Estados Bluetooth
+    var connectedBtName by remember { mutableStateOf<String?>(null) }
+    var showBtPicker by remember { mutableStateOf(false) }
     var bondedDevices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+
+    // Estados Wi-Fi
+    var connectedWifiName by remember { mutableStateOf<String?>(null) }
+    var isWifiConnected by remember { mutableStateOf(false) }
+    var discoveredTvs by remember { mutableStateOf<List<DiscoveredTv>>(emptyList()) }
+    var showWifiPicker by remember { mutableStateOf(false) }
+    var manualIp by remember { mutableStateOf("") }
+    var pinDialogTv by remember { mutableStateOf<DiscoveredTv?>(null) }
+    var pinInput by remember { mutableStateOf("") }
+
+    // Teclado pop-up (funciona no Wi-Fi e no Bluetooth)
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var textToSend by remember { mutableStateOf("") }
+
+    val irDriver = remember { IrRemoteDriver(context) }
 
     val btDriver = remember {
         BluetoothHidDriver(context) { deviceName, msg ->
             connectedBtName = deviceName
-            statusText = msg
+            if (selectedMode == ConnectionMode.BLUETOOTH) statusText = msg
         }
+    }
+
+    val wifiDriver = remember {
+        WifiRemoteDriver(
+            context = context,
+            onStatusChange = { tvName, connected, msg ->
+                connectedWifiName = tvName
+                isWifiConnected = connected
+                if (selectedMode == ConnectionMode.WIFI) statusText = msg
+            },
+            onPinRequested = { tv ->
+                pinInput = ""
+                pinDialogTv = tv
+            },
+            onDevicesUpdated = { list ->
+                discoveredTvs = list
+            }
+        )
     }
 
     val drivers = remember {
         mapOf(
-            ConnectionMode.WIFI to WifiRemoteDriver(context),
+            ConnectionMode.WIFI to wifiDriver,
             ConnectionMode.BLUETOOTH to btDriver,
-            ConnectionMode.IR to IrRemoteDriver(context)
+            ConnectionMode.IR to irDriver
         )
     }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val allGranted = grants.values.all { it }
-        if (allGranted) {
+        if (grants.values.all { it }) {
             btDriver.startService()
         } else {
             statusText = "Permissão Bluetooth negada"
@@ -120,23 +151,64 @@ fun TclRemoteScreen() {
         onReady()
     }
 
+    // Auto-reconexão Wi-Fi se já houver TV salva; inicializa BT ao trocar para aba BT
     LaunchedEffect(selectedMode) {
-        if (selectedMode == ConnectionMode.BLUETOOTH) {
-            ensureBluetoothReady()
+        when (selectedMode) {
+            ConnectionMode.WIFI -> {
+                if (!wifiDriver.isConnected()) {
+                    val saved = wifiDriver.getSavedTv()
+                    if (saved != null) {
+                        wifiDriver.connectOrPair(saved, forcePair = false)
+                    } else {
+                        statusText = "Toque em Buscar TV para conectar via Wi-Fi"
+                    }
+                }
+            }
+            ConnectionMode.BLUETOOTH -> ensureBluetoothReady()
+            ConnectionMode.IR -> {
+                statusText = if (irDriver.isHardwareAvailable()) {
+                    "Modo IR ativo — aponte para a TV TCL"
+                } else {
+                    "Este celular não possui emissor IR"
+                }
+            }
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { btDriver.release() }
+        onDispose {
+            btDriver.release()
+            wifiDriver.release()
+        }
     }
 
     fun press(key: RemoteKey) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (selectedMode == ConnectionMode.BLUETOOTH && key == RemoteKey.KEYBOARD) {
+
+        // Abre o teclado pop-up no modo Wi-Fi ou Bluetooth
+        if (key == RemoteKey.KEYBOARD && (selectedMode == ConnectionMode.WIFI || selectedMode == ConnectionMode.BLUETOOTH)) {
             showKeyboardDialog = true
             return
         }
+
+        // Apoio híbrido inteligente: se apertar Power no BT ou Wi-Fi desconectado e o celular tiver IR, liga via IR
+        if (key == RemoteKey.POWER && irDriver.isHardwareAvailable()) {
+            val isDisconnectedBt = selectedMode == ConnectionMode.BLUETOOTH && !btDriver.isConnected()
+            val isDisconnectedWifi = selectedMode == ConnectionMode.WIFI && !wifiDriver.isConnected()
+            if (isDisconnectedBt || isDisconnectedWifi) {
+                irDriver.sendKey(RemoteKey.POWER)
+                statusText = "TV desconectada → Power enviado via IR"
+                return
+            }
+        }
+
         statusText = drivers[selectedMode]?.sendKey(key) ?: "Modo indisponível"
+    }
+
+    val isCurrentModeConnected = when (selectedMode) {
+        ConnectionMode.WIFI -> isWifiConnected
+        ConnectionMode.BLUETOOTH -> connectedBtName != null
+        ConnectionMode.IR -> irDriver.isHardwareAvailable()
     }
 
     Scaffold(
@@ -148,12 +220,16 @@ fun TclRemoteScreen() {
                 onSelect = { mode ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     selectedMode = mode
-                    val available = drivers[mode]?.isHardwareAvailable() == true
-                    statusText = when {
-                        !available -> "${mode.label} indisponível neste aparelho"
-                        mode == ConnectionMode.BLUETOOTH && connectedBtName != null ->
-                            "Conectado via Bluetooth: $connectedBtName"
-                        else -> "Modo ${mode.label} ativo"
+                    statusText = when (mode) {
+                        ConnectionMode.WIFI ->
+                            if (isWifiConnected) "Conectado via Wi-Fi: ${connectedWifiName ?: "TV"}"
+                            else "Modo Wi-Fi ativo"
+                        ConnectionMode.BLUETOOTH ->
+                            if (connectedBtName != null) "Conectado via Bluetooth: $connectedBtName"
+                            else "Modo Bluetooth ativo"
+                        ConnectionMode.IR ->
+                            if (irDriver.isHardwareAvailable()) "Modo IR ativo"
+                            else "IR indisponível neste aparelho"
                     }
                 }
             )
@@ -167,20 +243,18 @@ fun TclRemoteScreen() {
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Status no topo
+            // Barra de status no topo
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
-                if (selectedMode == ConnectionMode.BLUETOOTH) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (connectedBtName != null) ConnectedGreen else Color(0xFFF59E0B))
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isCurrentModeConnected) ConnectedGreen else Color(0xFFF59E0B))
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = statusText,
                     color = Color(0xFFD4D4D8),
@@ -188,7 +262,62 @@ fun TclRemoteScreen() {
                 )
             }
 
-            // Controles rápidos de conexão quando estiver no modo Bluetooth
+            // Barra de ação rápida do modo Wi-Fi
+            if (selectedMode == ConnectionMode.WIFI) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 320.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            wifiDriver.startDiscovery()
+                            showWifiPicker = true
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.WifiFind, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Buscar TV", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            if (isWifiConnected) {
+                                wifiDriver.disconnect()
+                            } else {
+                                val saved = wifiDriver.getSavedTv()
+                                if (saved != null) {
+                                    wifiDriver.connectOrPair(saved, forcePair = false)
+                                } else {
+                                    wifiDriver.startDiscovery()
+                                    showWifiPicker = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isWifiConnected) Color(0xFFDC2626) else AccentBlue
+                        ),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(
+                            if (isWifiConnected) Icons.Rounded.Close else Icons.Rounded.Link,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isWifiConnected) "Desconectar" else "Reconectar", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Barra de ação rápida do modo Bluetooth
             if (selectedMode == ConnectionMode.BLUETOOTH) {
                 Row(
                     modifier = Modifier
@@ -222,7 +351,7 @@ fun TclRemoteScreen() {
                             } else {
                                 ensureBluetoothReady {
                                     bondedDevices = btDriver.getBondedDevices()
-                                    showDevicePicker = true
+                                    showBtPicker = true
                                 }
                             }
                         },
@@ -239,10 +368,7 @@ fun TclRemoteScreen() {
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (connectedBtName != null) "Desconectar" else "Conectar TV",
-                            fontSize = 12.sp
-                        )
+                        Text(if (connectedBtName != null) "Desconectar" else "Conectar TV", fontSize = 12.sp)
                     }
                 }
             }
@@ -432,14 +558,151 @@ fun TclRemoteScreen() {
         }
     }
 
-    // Diálogo para escolher a TV TCL já pareada
-    if (showDevicePicker) {
+    // === Diálogo 1: Selecionar TV Wi-Fi (mDNS + IP Manual) ===
+    if (showWifiPicker) {
         AlertDialog(
-            onDismissRequest = { showDevicePicker = false },
-            title = { Text("Selecionar TV TCL") },
+            onDismissRequest = {
+                wifiDriver.stopDiscovery()
+                showWifiPicker = false
+            },
+            title = { Text("Conectar TV via Wi-Fi") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (discoveredTvs.isEmpty()) {
+                        Text(
+                            "Procurando TVs Android TV / TCL na mesma rede Wi-Fi...",
+                            fontSize = 13.sp,
+                            color = Color(0xFFA1A1AA)
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                            items(discoveredTvs) { tv ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            wifiDriver.stopDiscovery()
+                                            showWifiPicker = false
+                                            wifiDriver.connectOrPair(tv, forcePair = false)
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Tv, contentDescription = null, tint = AccentBlue)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(tv.name, fontWeight = FontWeight.SemiBold)
+                                        Text(tv.host, fontSize = 11.sp, color = Color(0xFFA1A1AA))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Color(0xFF323238))
+                    Text("Ou digite o IP da TV manualmente:", fontSize = 12.sp, color = Color(0xFFA1A1AA))
+                    OutlinedTextField(
+                        value = manualIp,
+                        onValueChange = { manualIp = it },
+                        placeholder = { Text("Ex.: 192.168.1.50") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val ip = manualIp.trim()
+                                if (ip.isNotEmpty()) {
+                                    wifiDriver.stopDiscovery()
+                                    showWifiPicker = false
+                                    wifiDriver.connectOrPair(DiscoveredTv("TV TCL ($ip)", ip), forcePair = false)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Conectar IP", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val ip = manualIp.trim()
+                                val target = if (ip.isNotEmpty()) DiscoveredTv("TV TCL ($ip)", ip)
+                                else discoveredTvs.firstOrNull()
+                                if (target != null) {
+                                    wifiDriver.stopDiscovery()
+                                    showWifiPicker = false
+                                    wifiDriver.connectOrPair(target, forcePair = true)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Forçar PIN", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        wifiDriver.stopDiscovery()
+                        showWifiPicker = false
+                    }
+                ) { Text("Fechar") }
+            }
+        )
+    }
+
+    // === Diálogo 2: Inserir código PIN de 6 dígitos exibido na TV ===
+    pinDialogTv?.let { tv ->
+        AlertDialog(
+            onDismissRequest = {
+                wifiDriver.cancelPairing()
+                pinDialogTv = null
+            },
+            title = { Text("Código na tela da TV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Digite o código de 6 letras/números exibido na tela da ${tv.name}:",
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { if (it.length <= 6) pinInput = it.uppercase() },
+                        placeholder = { Text("Ex.: A1B2C3") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val code = pinInput
+                        pinDialogTv = null
+                        wifiDriver.submitPairingPin(code)
+                    }
+                ) { Text("Parear") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        wifiDriver.cancelPairing()
+                        pinDialogTv = null
+                    }
+                ) { Text("Cancelar") }
+            }
+        )
+    }
+
+    // === Diálogo 3: Escolher TV pareada no Bluetooth ===
+    if (showBtPicker) {
+        AlertDialog(
+            onDismissRequest = { showBtPicker = false },
+            title = { Text("Selecionar TV TCL (Bluetooth)") },
             text = {
                 if (bondedDevices.isEmpty()) {
-                    Text("Nenhum dispositivo pareado encontrado. Toque em 'Parear' e procure este celular nas configurações Bluetooth da TV TCL.")
+                    Text("Nenhum dispositivo pareado encontrado. Pareie a TV nas configurações Bluetooth do celular e volte aqui.")
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
                         items(bondedDevices) { device ->
@@ -448,7 +711,7 @@ fun TclRemoteScreen() {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
-                                        showDevicePicker = false
+                                        showBtPicker = false
                                         btDriver.connectTo(device)
                                     }
                                     .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -466,18 +729,23 @@ fun TclRemoteScreen() {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDevicePicker = false }) { Text("Fechar") }
+                TextButton(onClick = { showBtPicker = false }) { Text("Fechar") }
             }
         )
     }
 
-    // Diálogo de teclado real para enviar texto via Bluetooth HID
+    // === Diálogo 4: Teclado / Busca (Wi-Fi e Bluetooth) ===
     if (showKeyboardDialog) {
         AlertDialog(
             onDismissRequest = { showKeyboardDialog = false },
-            title = { Text("Digitar na TV") },
+            title = { Text("Digitar / Buscar na TV") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Use 'Buscar na TV' para abrir a pesquisa ou 'Digitar' quando já houver um campo aberto (YouTube/Netflix).",
+                        fontSize = 12.sp,
+                        color = Color(0xFFA1A1AA)
+                    )
                     OutlinedTextField(
                         value = textToSend,
                         onValueChange = { textToSend = it },
@@ -487,21 +755,32 @@ fun TclRemoteScreen() {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { statusText = btDriver.sendBackspace() },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Apagar")
-                        }
-                        Button(
                             onClick = {
-                                if (textToSend.isNotBlank()) {
-                                    statusText = btDriver.sendText(textToSend, pressEnterAtEnd = true)
-                                    textToSend = ""
+                                statusText = if (selectedMode == ConnectionMode.WIFI) {
+                                    wifiDriver.sendBackspace()
+                                } else {
+                                    btDriver.sendBackspace()
                                 }
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Enviar + OK")
+                            Text("Apagar", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                if (textToSend.isNotBlank()) {
+                                    statusText = if (selectedMode == ConnectionMode.WIFI) {
+                                        wifiDriver.sendText(textToSend, pressEnterAtEnd = true, openSearchFirst = true)
+                                    } else {
+                                        btDriver.sendText(textToSend, pressEnterAtEnd = true, openSearchFirst = true)
+                                    }
+                                    textToSend = ""
+                                    showKeyboardDialog = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Buscar na TV", fontSize = 12.sp)
                         }
                     }
                 }
@@ -510,12 +789,16 @@ fun TclRemoteScreen() {
                 TextButton(
                     onClick = {
                         if (textToSend.isNotBlank()) {
-                            statusText = btDriver.sendText(textToSend, pressEnterAtEnd = false)
+                            statusText = if (selectedMode == ConnectionMode.WIFI) {
+                                wifiDriver.sendText(textToSend, pressEnterAtEnd = true, openSearchFirst = false)
+                            } else {
+                                btDriver.sendText(textToSend, pressEnterAtEnd = true, openSearchFirst = false)
+                            }
                             textToSend = ""
                         }
                         showKeyboardDialog = false
                     }
-                ) { Text("Enviar") }
+                ) { Text("Digitar + OK") }
             },
             dismissButton = {
                 TextButton(onClick = { showKeyboardDialog = false }) { Text("Fechar") }
