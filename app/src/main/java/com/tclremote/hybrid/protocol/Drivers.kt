@@ -60,14 +60,3 @@ class IrRemoteDriver(context: Context) : RemoteDriver {
         return pulses.toIntArray()
     }
 }
-
-class WifiRemoteDriver(private val context: Context) : RemoteDriver {
-    override val mode = ConnectionMode.WIFI
-
-    override fun isHardwareAvailable(): Boolean = true
-
-    override fun sendKey(key: RemoteKey): String {
-        // Etapa 3: descoberta mDNS (_androidtvremote2._tcp) + envio TLS/Protobuf
-        return "Wi-Fi será ativado na Etapa 3 (${key.name})"
-    }
-}
