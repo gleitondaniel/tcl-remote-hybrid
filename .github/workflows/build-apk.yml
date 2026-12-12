@@ -1,0 +1,36 @@
+name: Compilar APK Controle TCL
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configurar Gradle 8.13 (sem wrapper)
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 8.13
+          validate-wrappers: false
+
+      - name: Compilar APK Debug
+        run: gradle assembleDebug
+
+      - name: Disponibilizar APK para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: TCL-Controle-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
