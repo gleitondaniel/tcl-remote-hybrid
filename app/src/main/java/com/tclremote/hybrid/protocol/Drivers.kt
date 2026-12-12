@@ -1,6 +1,5 @@
 package com.tclremote.hybrid.protocol
 
-import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.hardware.ConsumerIrManager
 
@@ -8,7 +7,7 @@ class IrRemoteDriver(context: Context) : RemoteDriver {
     override val mode = ConnectionMode.IR
     private val irManager = context.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
 
-    // Códigos base RCA/TCL (38 kHz). Podem ser ajustados conforme a série da TV TCL.
+    // Códigos base RCA/TCL (38 kHz)
     private val rcaCommands = mapOf(
         RemoteKey.POWER to 0x2A,
         RemoteKey.SETTINGS to 0xD8,
@@ -35,7 +34,7 @@ class IrRemoteDriver(context: Context) : RemoteDriver {
         if (manager == null || !manager.hasIrEmitter()) {
             return "Este celular não possui emissor IR"
         }
-        val cmd = rcaCommands[key] ?: return "IR: tecla ${key.name} ainda não mapeada"
+        val cmd = rcaCommands[key] ?: return "IR: tecla ${key.name} não mapeada"
         return try {
             manager.transmit(38000, buildRcaPattern(address = 0x0F, command = cmd))
             "IR enviado: ${key.name}"
@@ -44,7 +43,6 @@ class IrRemoteDriver(context: Context) : RemoteDriver {
         }
     }
 
-    // Gera pulsos no padrão RCA (comum em TVs Semp TCL no Brasil)
     private fun buildRcaPattern(address: Int, command: Int): IntArray {
         val pulses = mutableListOf(4000, 4000)
         fun appendBits(value: Int, count: Int) {
@@ -63,19 +61,6 @@ class IrRemoteDriver(context: Context) : RemoteDriver {
     }
 }
 
-class BluetoothHidDriver(context: Context) : RemoteDriver {
-    override val mode = ConnectionMode.BLUETOOTH
-    private val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-
-    override fun isHardwareAvailable(): Boolean = btManager?.adapter != null
-
-    override fun sendKey(key: RemoteKey): String {
-        if (!isHardwareAvailable()) return "Bluetooth indisponível neste aparelho"
-        // Etapa 2: conectar BluetoothHidDevice.sendReport() com HID Report Descriptor
-        return "BT HID pronto para parear (${key.name})"
-    }
-}
-
 class WifiRemoteDriver(private val context: Context) : RemoteDriver {
     override val mode = ConnectionMode.WIFI
 
@@ -83,6 +68,6 @@ class WifiRemoteDriver(private val context: Context) : RemoteDriver {
 
     override fun sendKey(key: RemoteKey): String {
         // Etapa 3: descoberta mDNS (_androidtvremote2._tcp) + envio TLS/Protobuf
-        return "Wi-Fi pronto para conectar (${key.name})"
+        return "Wi-Fi será ativado na Etapa 3 (${key.name})"
     }
 }
